@@ -21,7 +21,7 @@ def fit_probabilities(features, labels, history, prediction):
     model = sm.GLM(labels[history], training, family=family).fit_regularized(
         alpha=np.array([0.0, 0.02, 0.02, 0.02]), L1_wt=0
     )
-    return model.predict(target), model.params
+    return model.predict(target), model.params, scale
 
 
 def evaluate(rows, params):
@@ -35,12 +35,13 @@ def evaluate(rows, params):
     train, validation = train_test_split(
         historical, test_size=0.3, random_state=87, stratify=target[historical]
     )
-    holdout, coefficients = fit_probabilities(features, target, train, validation)
+    holdout, coefficients, holdout_scaler = fit_probabilities(features, target, train, validation)
     output_rows = validation
     predictions = holdout
+    scaler = holdout_scaler
     if pending.size:
         output_rows = pending
-        predictions, coefficients = fit_probabilities(features, target, historical, pending)
+        predictions, coefficients, scaler = fit_probabilities(features, target, historical, pending)
 
     records = []
     for i, probability in zip(output_rows, predictions):
@@ -58,6 +59,9 @@ def evaluate(rows, params):
                     "holdout_brier": number(brier_score_loss(target[validation], holdout))},
         "diagnostics": {"holdout_count": len(validation), "release_source": "pending" if pending.size else "holdout",
                         "notify_probability": params.notify_probability,
-                        "standardized_coefficients": dict(zip(("intercept", *COLUMNS), map(number, coefficients)))},
+                        "standardized_coefficients": dict(zip(("intercept", *COLUMNS), map(number, coefficients))),
+                        "feature_scaler": {"columns": list(COLUMNS),
+                                           "mean": [number(value) for value in scaler.mean_],
+                                           "scale": [number(value) for value in scaler.scale_]}},
         "records": records,
     }

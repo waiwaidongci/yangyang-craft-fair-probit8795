@@ -48,6 +48,27 @@ curl --fail http://127.0.0.1:18279/api/auth/login \
 按 `queue` 返回分组数量和复核数，可把 `group_totals` 中的键传给 `group` 取得组内分页。各组同时汇总 `hold_unload_minutes`。
 响应包含原始观测批次 SHA-256，便于下游追踪。
 
+## 展位配给（候补补位）
+
+基于**已审核通过**的 Probit 运行（`run_id`），按每位候补在各展位的卸货用时 `unload_minutes` 估出补位概率。概率就是把该候补自身特征代入已获批 Probit、仅替换为该展位卸货用时后的结果（同一模型、同一标准化器，系数保存在运行报告的 `diagnostics.feature_scaler` 与 `standardized_coefficients` 中）。
+
+配法为最大权二分匹配：**一人一位**，在所有可行匹配中取补位概率总和最高者。候补数多于展位数时，剩余候补记为 `unmatched`。除读取外的写操作均需 analyst 角色。
+
+| 接口 | 作用 |
+|---|---|
+| `POST /api/booth-plans` | 用 `run_id`、`booths`（`booth_id` + 该展位 `unload_minutes`）与 `candidate_ids` 建立配给计划，返回最优配位 |
+| `POST /api/booth-plans/{id}/sign` | 候补按 `candidate_id` 签收，配位进入 `signed` 并**锁定**；重复签收幂等 |
+| `POST /api/booth-plans/{id}/key-handoff` | 交钥匙，带 `Idempotency-Key` 时重试返回**同一回执**，不重复出回执 |
+| `POST /api/booth-plans/{id}/reclaim` | 原摊主续摊收回**未交钥匙**的展位 |
+| `GET /api/booth-plans/{id}` | 读取计划与全部配位（含历史 `released`/`unmatched` 行） |
+| `GET /api/booth-plans/{id}/readback` | 回读当前配位、每个展位的钥匙归属与全部回执 |
+
+并发与生命周期规则：
+
+- **续摊与交钥匙并发**：两类操作在同一事务内对计划行加 `SELECT ... FOR UPDATE` 串行化，先办成者占用该展位。已交钥匙的展位拒绝收回（`booth_locked_by_keys`）；已被收回的展位无法再交钥匙。
+- **收回后重配**：收回一个未交钥匙的展位会把该候补挤掉，并在**剩余空位**上对所有被挤掉和尚未签收的候补重新做最大权匹配；已签收（`signed`）的配位原样保留，绝不移动。计划 `revision` 每次重配自增，配位用 `revised_in` 记录所属版本。
+- **回执幂等**：交钥匙按 `Idempotency-Key` 去重；同一展位的钥匙至多交出一次，重复请求返回原回执而不是新建。
+
 ## 观测与算法
 
 每行均需提供批次内唯一的 `id`。范围、参数默认值和错误由 `/api/workflow` 与 API 共同约束。
